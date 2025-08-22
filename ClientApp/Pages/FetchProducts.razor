@@ -1,0 +1,125 @@
+@using System.Text.Json
+@using SharedApp.Models
+@using System.Globalization
+
+@inject IJSRuntime JS
+@page "/"
+
+<h2>InventoryHub</h2>
+<h3>Product Catalog</h3>
+
+@if (products != null)
+{
+    <table class="table">
+        <thead>
+            <tr>
+                <th>Name</th>
+                <th>Price ($)</th>
+                <th>Stock</th>
+                <th>Category</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var product in products)
+            {
+                <tr>
+                    <td>@product.Name</td>
+                    <td>@product.Price</td>
+                    <td>@product.Stock</td>
+                    <td>@product.Category?.Name</td> <!-- Copilot suggested null-safe access to nested properties -->
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+else if (errorMessage != null)
+{
+    <p class="text-danger">@errorMessage</p>
+}
+else
+{
+    <p>Loading products (3 secs to load from server, will be cached for 10 secs)...</p>
+}
+
+@code {
+    // Copilot recommended nullable types to gracefully handle loading and error states
+    private Product[]? products;
+    private string? errorMessage;
+
+    // Copilot suggested using dependency injection for HttpClient to keep the component clean and testable
+    [Inject]
+    private HttpClient Http { get; set; } = default!;
+
+    // Constants for localStorage keys — Copilot proposed separating these for clarity and reuse
+    private const string CacheKey = "productCache";
+    private const string TimestampKey = "productCacheTimestamp";
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            // 🧠 Copilot introduced localStorage caching to reduce redundant server calls and improve performance
+            var cachedJson = await JS.InvokeAsync<string>("localStorage.getItem", CacheKey);
+            var cachedTimestamp = await JS.InvokeAsync<string>("localStorage.getItem", TimestampKey);
+
+            // Copilot identified the need to parse timestamps in UTC to ensure accurate age calculation
+            if (!string.IsNullOrEmpty(cachedJson) && !string.IsNullOrEmpty(cachedTimestamp))
+            {
+                if (DateTime.TryParse(cachedTimestamp, null, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var timestamp))
+                {
+                    var age = (DateTime.UtcNow - timestamp).TotalSeconds;
+
+                    // Copilot added logic to skip server call if cached data is fresh
+                    if (age < 10)
+                    {
+                        products = JsonSerializer.Deserialize<Product[]>(cachedJson, new JsonSerializerOptions
+                        {
+                            PropertyNameCaseInsensitive = true // Copilot enabled case-insensitive matching for smoother deserialization
+                        });
+                        return;
+                    }
+                }
+            }
+
+            // 💤 Copilot inserted a delay to simulate throttling or pacing of server requests
+            await Task.Delay(3000);
+
+            // Copilot recommended using CancellationTokenSource to prevent hanging requests and improve responsiveness
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var response = await Http.GetAsync("/api/productlist", cts.Token);
+
+            // Copilot added early exit on failed status to avoid unnecessary parsing
+            if (!response.IsSuccessStatusCode)
+            {
+                errorMessage = $"Server error: {(int)response.StatusCode} {response.ReasonPhrase}";
+                return;
+            }
+
+            // Copilot suggested streaming the response for better memory efficiency
+            var stream = await response.Content.ReadAsStreamAsync(cts.Token);
+            var fetchedProducts = await JsonSerializer.DeserializeAsync<Product[]>(stream, new JsonSerializerOptions
+            {
+                PropertyNameCaseInsensitive = true
+            }, cts.Token);
+
+            // Copilot added null check to catch unexpected deserialization failures
+            if (fetchedProducts == null)
+            {
+                errorMessage = "Failed to parse product data.";
+                return;
+            }
+
+            products = fetchedProducts;
+
+            // 💾 Copilot proposed saving both data and timestamp to localStorage for persistent caching across refreshes
+            var json = JsonSerializer.Serialize(products);
+            await JS.InvokeVoidAsync("localStorage.setItem", CacheKey, json);
+            await JS.InvokeVoidAsync("localStorage.setItem", TimestampKey, DateTime.UtcNow.ToString("o"));
+        }
+        catch (Exception ex)
+        {
+            // Copilot included a catch-all to ensure any unexpected errors are surfaced to the user
+            errorMessage = $"Error: {ex.Message}";
+        }
+    }
+}
